@@ -1,0 +1,14 @@
+# Credentials and session token
+config.json
+
+# Course catalogue cache and downloads
+all_courses_with_access.json
+all_courses_metadata.json
+downloads/
+*.part
+*.log
+
+# Build output
+/ine-dl
+/ine-dl.exe
+/dist/

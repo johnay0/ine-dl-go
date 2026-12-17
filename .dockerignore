@@ -1,0 +1,9 @@
+.git
+.github
+config.json
+all_courses_with_access.json
+downloads
+*.part
+*.log
+/ine-dl
+/dist
