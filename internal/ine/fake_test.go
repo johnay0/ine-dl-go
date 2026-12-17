@@ -31,9 +31,12 @@ type fakeINE struct {
 	issued      map[string]bool // every token ever issued
 	valid       map[string]bool // tokens currently accepted
 	nextToken   int
-	refreshFail bool  // the refresh endpoint rejects every token
-	mediaQueue  []int // statuses for the next video media calls before 200
-	mediaAlways int   // if set, every video media call returns this status
+	refreshFail bool   // the refresh endpoint rejects every token
+	mediaQueue  []int  // statuses for the next video media calls before 200
+	mediaAlways int    // if set, every video media call returns this status
+	jwpStatus   int    // if set, every JW Player call returns this status
+	jwpNoFiles  bool   // JW Player knows the video but has no mp4 for it
+	mediaToken  string // when set, the media API only accepts this recaptcha_token
 	hits        map[string]int
 	quizPUTs    []map[string]any
 	// When unauthorizedBarrier > 0, rejected requests wait until that many
@@ -56,6 +59,7 @@ func newFakeINE(t *testing.T) *fakeINE {
 			"video-1080.mp4": bytes.Repeat([]byte("1080p-video "), 5000),
 			"video-720.mp4":  []byte("720p video"),
 			"subs-en.srt":    []byte("1\n00:00:00,000 --> 00:00:01,000\nHello\n"),
+			"subs-en.vtt":    []byte("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello\n"),
 			"course.pdf":     []byte("%PDF course guide"),
 			"slides.pdf":     []byte("%PDF slides"),
 		},
@@ -71,6 +75,7 @@ func newFakeINE(t *testing.T) *fakeINE {
 	mux.HandleFunc("GET /api/v1/courses", f.authed(f.coursesPage))
 	mux.HandleFunc("GET /api/v1/videos/{id}", f.videoDetails)
 	mux.HandleFunc("GET /api/v1/videos/{id}/media", f.authed(f.videoMedia))
+	mux.HandleFunc("GET /v2/media/{jwid}", f.jwPlaylist)
 	mux.HandleFunc("POST /api/v1/quizzes/{id}/attempts", f.authed(f.quizStart))
 	mux.HandleFunc("PUT /api/v1/quizzes/{id}/attempts/{attempt}", f.authed(f.quizFinish))
 	mux.HandleFunc("GET /api/v1/exercises", f.authed(f.exercises))
@@ -92,7 +97,7 @@ func newFakeINE(t *testing.T) *fakeINE {
 
 func (f *fakeINE) endpoints() Endpoints {
 	u := f.srv.URL
-	return Endpoints{UAA: u, ContentAPI: u, Video: u, Quiz: u, Exercise: u, File: u}
+	return Endpoints{UAA: u, ContentAPI: u, Video: u, Quiz: u, Exercise: u, File: u, JWPlayer: u}
 }
 
 // client returns a Client for the fake server that retries quickly.
@@ -105,6 +110,7 @@ func (f *fakeINE) client(opts Options) *Client {
 		opts.Logger = logx.New(testWriter{f.t}, false)
 	}
 	opts.RetryDelay = time.Millisecond
+	opts.CaptchaPoll = time.Millisecond
 	opts.MaxRetries = 3
 	return NewClient(opts)
 }
@@ -205,7 +211,39 @@ func (f *fakeINE) coursesPage(w http.ResponseWriter, r *http.Request) {
 
 func (f *fakeINE) videoDetails(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	writeJSONResp(w, 200, map[string]any{"id": id, "name": "Video " + id + ": Intro/Setup"})
+	writeJSONResp(w, 200, map[string]any{"id": id, "name": "Video " + id + ": Intro/Setup", "jwplayer_id": "jw-" + id})
+}
+
+// jwPlaylist is JW Player's public CDN, which needs no token or mobile key.
+func (f *fakeINE) jwPlaylist(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "" || r.Header.Get("X-Ine-Mobile") != "" {
+		writeJSONResp(w, 400, map[string]any{"detail": "JW Player should not receive INE headers"})
+		return
+	}
+	f.mu.Lock()
+	status, noFiles := f.jwpStatus, f.jwpNoFiles
+	f.mu.Unlock()
+	if status != 0 {
+		writeJSONResp(w, status, map[string]any{"error": "unavailable"})
+		return
+	}
+	if noFiles {
+		writeJSONResp(w, 200, map[string]any{"playlist": []any{map[string]any{"sources": []any{map[string]any{"file": "x.m3u8", "type": "application/vnd.apple.mpegurl"}}}}})
+		return
+	}
+	u := f.srv.URL + "/cdn/"
+	writeJSONResp(w, 200, map[string]any{"playlist": []any{map[string]any{
+		"sources": []any{
+			map[string]any{"file": u + "playlist.m3u8", "type": "application/vnd.apple.mpegurl"},
+			map[string]any{"file": u + "video-720.mp4", "type": "video/mp4", "width": 1280, "height": 720, "filesize": 10},
+			map[string]any{"file": u + "video-1080.mp4", "type": "video/mp4", "width": 1920, "height": 1080, "filesize": 60000},
+			map[string]any{"file": u + "audio.m4a", "type": "audio/mp4", "filesize": 90000, "label": "AAC Audio"},
+		},
+		"tracks": []any{
+			map[string]any{"file": u + "subs-es.srt", "kind": "captions", "label": "Español", "language": "es"},
+			map[string]any{"file": u + "subs-en.vtt", "kind": "subtitles", "label": "English", "language": "en"},
+		},
+	}}})
 }
 
 func (f *fakeINE) videoMedia(w http.ResponseWriter, r *http.Request) {
@@ -214,13 +252,18 @@ func (f *fakeINE) videoMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.mu.Lock()
+	if f.mediaToken != "" && r.URL.Query().Get("recaptcha_token") != f.mediaToken {
+		f.mu.Unlock()
+		writeJSONResp(w, 428, map[string]any{"detail": "Require User Interaction"})
+		return
+	}
 	status := f.mediaAlways
 	if status == 0 && len(f.mediaQueue) > 0 {
 		status, f.mediaQueue = f.mediaQueue[0], f.mediaQueue[1:]
 	}
 	f.mu.Unlock()
 	switch status {
-	case 0:
+	case 0, 200:
 	case 403:
 		writeJSONResp(w, 403, map[string]any{"detail": "You do not have permission to perform this action."})
 		return
@@ -441,19 +484,6 @@ func (w testWriter) Write(p []byte) (int, error) {
 	w.t.Helper()
 	w.t.Log(strings.TrimRight(string(p), "\n"))
 	return len(p), nil
-}
-
-// fakePrompter answers every prompt at once and counts them.
-type fakePrompter struct {
-	mu    sync.Mutex
-	calls int
-}
-
-func (p *fakePrompter) WaitForEnter(context.Context, string) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.calls++
-	return nil
 }
 
 func mustLogin(t *testing.T, c *Client) {

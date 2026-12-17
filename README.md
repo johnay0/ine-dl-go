@@ -114,9 +114,12 @@ INE gates video downloads in two ways ([upstream issue #28](https://github.com/A
 
 * **HTTP 428 "Require User Interaction"**: INE wants a captcha solved. Open any course video on
   [my.ine.com](https://my.ine.com) in a browser, logged in with the same account, and solve the captcha. The captcha is
-  tied to the account, so any device works: on a headless server, use your phone or laptop. When running in a terminal,
-  ine-dl waits and asks you to press Enter once you've done that. Otherwise it skips the remaining videos, finishes
-  everything else, and tells you to run the same command again.
+  tied to the account, so any device works: on a headless server, use your phone or laptop. Nothing needs pressing in the
+  terminal: ine-dl keeps checking the API and resumes video downloads by itself as soon as the captcha is solved, and
+  other content keeps downloading meanwhile. If nothing is solved within `--captcha-wait` (10 minutes by default, `0`
+  waits forever), the remaining videos are skipped and the run ends.
+  If you have a fresh captcha token (INE's web app sends one as the `recaptcha_token` parameter of its video API),
+  pass it with `--recaptcha-token` and ine-dl sends it with each video request. A comma-separated list is tried in order.
 * **HTTP 429**: the account reached INE's daily video limit. Remaining videos are skipped; run the same command another
   day to continue.
 
@@ -139,7 +142,8 @@ a command never re-spends your daily video limit on finished videos.
 * No `aria2c`: downloads are resumable natively (`.part` files with HTTP range requests). A stalled download is
   aborted and resumed after 2 minutes without data.
 * Bounded retries with backoff. The Python version retried by recursing forever, for example on HTTP 428 (issue #31).
-* Captcha (428) and daily limit (429) are detected and explained instead of looping.
+* Captcha (428) and daily limit (429) are detected and explained instead of looping; a captcha resumes the run
+  automatically, and `--recaptcha-token` can skip the browser step when a token is available.
 * Slide decks are fetched eight files at a time, which takes seconds instead of minutes.
 * File names are made safe: `/` becomes `_` everywhere, and so do the characters Windows forbids when running on
   Windows. Very long names are shortened.

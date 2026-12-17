@@ -22,6 +22,7 @@ func TestParseFlagsAcceptsPythonForms(t *testing.T) {
 		{[]string{"-ct", "cat", "-l", "x.log"}, func(o options) bool { return o.category == "cat" && o.logFile == "x.log" }},
 		{[]string{"--all", "-o", "/tmp/out", "--refresh"}, func(o options) bool { return o.all && o.output == "/tmp/out" && o.refresh }},
 		{[]string{"-a", "--config", "c.json"}, func(o options) bool { return o.all && o.config == "c.json" && o.processes == 2 }},
+		{[]string{"--all", "--video-source", "jwp"}, func(o options) bool { return o.videoSource == "jwp" }},
 	}
 	for _, tt := range tests {
 		o, _, err := parseFlags(tt.args, io.Discard, false)
@@ -32,7 +33,7 @@ func TestParseFlagsAcceptsPythonForms(t *testing.T) {
 }
 
 func TestParseFlagsRejectsBadInput(t *testing.T) {
-	for _, args := range [][]string{{"-p", "0", "-a"}, {"--nope"}, {"-a", "extra"}, {"-p", "x"}} {
+	for _, args := range [][]string{{"-p", "0", "-a"}, {"--nope"}, {"-a", "extra"}, {"-p", "x"}, {"-a", "--video-source", "youtube"}} {
 		if _, _, err := parseFlags(args, io.Discard, false); err == nil {
 			t.Errorf("parseFlags(%q) succeeded, want an error", args)
 		}

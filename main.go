@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -14,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/johnay0/ine-dl-go/internal/ine"
 	"github.com/johnay0/ine-dl-go/internal/logx"
@@ -41,6 +41,9 @@ type options struct {
 	all                 bool
 	config              string
 	output              string
+	videoSource         string
+	recaptchaToken      string
+	captchaWait         time.Duration
 	refresh             bool
 	version             bool
 }
@@ -72,6 +75,9 @@ func parseFlags(args []string, stderr io.Writer, color bool) (options, *flag.Fla
 	boolean(&o.all, "a", "all")
 	fs.StringVar(&o.config, "config", "config.json", "")
 	str(&o.output, "o", "output", ".")
+	fs.StringVar(&o.videoSource, "video-source", "auto", "")
+	fs.StringVar(&o.recaptchaToken, "recaptcha-token", "", "")
+	fs.DurationVar(&o.captchaWait, "captcha-wait", 10*time.Minute, "")
 	fs.BoolVar(&o.refresh, "refresh", false, "")
 	boolean(&o.version, "v", "version")
 	fs.Usage = func() { printUsage(stderr, color) }
@@ -87,6 +93,10 @@ func parseFlags(args []string, stderr io.Writer, color bool) (options, *flag.Fla
 	if o.processes < 1 {
 		fmt.Fprintln(stderr, "-p/--processes must be at least 1")
 		return o, fs, errors.New("invalid processes")
+	}
+	if _, err := ine.ParseVideoSource(o.videoSource); err != nil {
+		fmt.Fprintln(stderr, err)
+		return o, fs, err
 	}
 	return o, fs, nil
 }
@@ -115,6 +125,9 @@ func printUsage(w io.Writer, color bool) {
 %s
          --config FILE                  Credentials file (default "config.json")
   -o,    --output DIR                   Directory to download the courses into (default ".")
+         --video-source MODE            Where video playlists come from: auto (default), jwp or ine
+         --recaptcha-token TOKEN        Token from INE's captcha (comma-separated list to try several)
+         --captcha-wait DURATION        How long to wait for a captcha to be solved (default 10m, 0 forever)
          --refresh                      Fetch a fresh course list instead of reusing %s
   -v,    --version                      Print the version and exit
   -h,    --help                         Show this help
@@ -170,6 +183,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	log := logx.New(stdout, color)
+	videoSource, _ := ine.ParseVideoSource(opts.videoSource) // validated by parseFlags
 	if opts.logFile != "" {
 		f, err := os.OpenFile(opts.logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 		if err != nil {
@@ -183,14 +197,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signalContext(log)
 	defer stop()
 
-	code := execute(ctx, opts, log)
+	code := execute(ctx, opts, videoSource, log)
 	if ctx.Err() != nil {
 		return 130
 	}
 	return code
 }
 
-func execute(ctx context.Context, opts options, log *logx.Logger) int {
+func execute(ctx context.Context, opts options, videoSource ine.VideoSource, log *logx.Logger) int {
 	fileCfg, err := ine.LoadConfig(opts.config)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		log.Errorf("%v", err)
@@ -210,10 +224,12 @@ func execute(ctx context.Context, opts options, log *logx.Logger) int {
 
 	var saveMu sync.Mutex
 	client := ine.NewClient(ine.Options{
-		Credentials: creds,
-		Token:       fileCfg.JWTToken,
-		Logger:      log,
-		Prompter:    newPrompter(),
+		Credentials:    creds,
+		Token:          fileCfg.JWTToken,
+		Logger:         log,
+		VideoSource:    videoSource,
+		RecaptchaToken: opts.recaptchaToken,
+		CaptchaWait:    opts.captchaWait,
 		SaveToken: func(token string) error {
 			// Keep whatever the file holds and only update the token, so
 			// credentials given in the environment are never written to disk.
@@ -337,37 +353,6 @@ func signalContext(log *logx.Logger) (context.Context, func()) {
 		signal.Stop(sig)
 		close(sig)
 		cancel()
-	}
-}
-
-// stdinPrompter asks the user on the terminal.
-type stdinPrompter struct {
-	mu sync.Mutex
-	r  *bufio.Reader
-}
-
-// newPrompter returns a Prompter when stdin is a terminal, nil otherwise.
-func newPrompter() ine.Prompter {
-	if !isTerminal(os.Stdin) {
-		return nil
-	}
-	return &stdinPrompter{r: bufio.NewReader(os.Stdin)}
-}
-
-func (p *stdinPrompter) WaitForEnter(ctx context.Context, message string) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	fmt.Fprint(os.Stderr, message)
-	done := make(chan error, 1)
-	go func() {
-		_, err := p.r.ReadString('\n')
-		done <- err
-	}()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case err := <-done:
-		return err
 	}
 }
 

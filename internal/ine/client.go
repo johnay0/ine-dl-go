@@ -37,6 +37,7 @@ type Endpoints struct {
 	Quiz       string
 	Exercise   string
 	File       string
+	JWPlayer   string // video playlists, public and free of captchas
 }
 
 // DefaultEndpoints returns the production INE endpoints.
@@ -48,6 +49,7 @@ func DefaultEndpoints() Endpoints {
 		Quiz:       "https://quiz.rmotr.com",
 		Exercise:   "https://exercise.rmotr.com",
 		File:       "https://file.rmotr.com",
+		JWPlayer:   "https://cdn.jwplayer.com",
 	}
 }
 
@@ -74,12 +76,6 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("%s %s returned HTTP %d%s", e.Method, stripQuery(e.URL), e.Status, bodySnippet(e.Body))
 }
 
-// Prompter lets the client ask the user to act and wait for them, used when
-// INE asks for a captcha. A nil Prompter means nobody is there to ask.
-type Prompter interface {
-	WaitForEnter(ctx context.Context, message string) error
-}
-
 // Credentials are the INE account username (e-mail) and password.
 type Credentials struct {
 	Username string
@@ -92,11 +88,21 @@ type Options struct {
 	Token       string                   // cached JWT, may be empty
 	SaveToken   func(token string) error // persists a new JWT, may be nil
 	Logger      *logx.Logger
-	Prompter    Prompter
 	Endpoints   Endpoints     // zero value means DefaultEndpoints
 	HTTPClient  *http.Client  // nil means a client with sane timeouts
 	RetryDelay  time.Duration // pause before retrying a failed call, default 10s
 	MaxRetries  int           // retries of a failed call, default 5
+	VideoSource VideoSource   // where video playlists come from, default VideoSourceAuto
+
+	// RecaptchaToken is an optional token from INE's captcha, sent as the
+	// recaptcha_token parameter of the video media API. Without it INE is
+	// probed until the captcha has been solved in a browser.
+	RecaptchaToken string
+	// CaptchaWait limits how long a run waits for a captcha to be solved,
+	// default 10m. A negative value waits forever.
+	CaptchaWait time.Duration
+	// CaptchaPoll is how often the API is retried while waiting, default 5s.
+	CaptchaPoll time.Duration
 }
 
 // Client talks to the INE APIs. It is safe for concurrent use.
@@ -105,7 +111,6 @@ type Client struct {
 	creds      Credentials
 	saveToken  func(string) error
 	log        *logx.Logger
-	prompt     Prompter
 	http       *http.Client
 	retryDelay time.Duration
 	maxRetries int
@@ -116,23 +121,44 @@ type Client struct {
 
 	authMu sync.Mutex // serialises token refreshes and logins
 
-	videoMu    sync.Mutex
-	captchaGen int
-	videoBlock error // set once video downloads can't continue this run
+	videoMu      sync.Mutex
+	captchaGen   int
+	captchaSince time.Time
+	captchaLog   time.Time
+	videoBlock   error // set once video downloads can't continue this run
+	videoSource  VideoSource
+
+	recaptchaTokens []string // tokens supplied with RecaptchaToken, tried in order
+	recaptchaIdx    int
+	captchaWait     time.Duration
+	captchaPoll     time.Duration
 }
 
 // NewClient returns a Client configured by opts.
 func NewClient(opts Options) *Client {
 	c := &Client{
-		ep:         opts.Endpoints,
-		creds:      opts.Credentials,
-		saveToken:  opts.SaveToken,
-		log:        opts.Logger,
-		prompt:     opts.Prompter,
-		http:       opts.HTTPClient,
-		retryDelay: opts.RetryDelay,
-		maxRetries: opts.MaxRetries,
-		token:      opts.Token,
+		ep:          opts.Endpoints,
+		creds:       opts.Credentials,
+		saveToken:   opts.SaveToken,
+		log:         opts.Logger,
+		http:        opts.HTTPClient,
+		retryDelay:  opts.RetryDelay,
+		maxRetries:  opts.MaxRetries,
+		token:       opts.Token,
+		videoSource: opts.VideoSource,
+		captchaWait: opts.CaptchaWait,
+		captchaPoll: opts.CaptchaPoll,
+	}
+	if c.captchaWait == 0 {
+		c.captchaWait = 10 * time.Minute
+	}
+	if c.captchaPoll <= 0 {
+		c.captchaPoll = 5 * time.Second
+	}
+	for _, tok := range strings.Split(opts.RecaptchaToken, ",") {
+		if tok = strings.TrimSpace(tok); tok != "" {
+			c.recaptchaTokens = append(c.recaptchaTokens, tok)
+		}
 	}
 	if c.ep == (Endpoints{}) {
 		c.ep = DefaultEndpoints()

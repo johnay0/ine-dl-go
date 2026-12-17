@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func readFile(t *testing.T, p string) string {
@@ -59,7 +60,7 @@ func TestDownloadCourseEndToEnd(t *testing.T) {
 	topics := "01 - Course/01 - Topics/"
 	want := []string{
 		topics + "01 - Video vid-1: Intro_Setup.mp4",
-		topics + "01 - Video vid-1: Intro_Setup.srt",
+		topics + "01 - Video vid-1: Intro_Setup.vtt",
 		topics + "02 - Converted_Quiz_Video_quiz_notsolved.txt",
 		topics + "02 - Converted_Quiz_Video_quiz_solved.txt",
 		topics + "03 - get-all-the-movies_exercise_python.html",
@@ -86,7 +87,7 @@ func TestDownloadCourseEndToEnd(t *testing.T) {
 	if got := readFile(t, filepath.Join(root, topics+"01 - Video vid-1: Intro_Setup.mp4")); got != string(f.files["video-1080.mp4"]) {
 		t.Errorf("video has %d bytes, want the 1080p file (%d bytes)", len(got), len(f.files["video-1080.mp4"]))
 	}
-	if got := readFile(t, filepath.Join(root, topics+"01 - Video vid-1: Intro_Setup.srt")); got != string(f.files["subs-en.srt"]) {
+	if got := readFile(t, filepath.Join(root, topics+"01 - Video vid-1: Intro_Setup.vtt")); got != string(f.files["subs-en.vtt"]) {
 		t.Errorf("subtitles = %q, want the English track", got)
 	}
 	wantSolved := "[&] What is 2+2?\n- 3\n- 4 -- Correct\n\n[&] Pick a colour\n- red\n\n"
@@ -119,14 +120,20 @@ func TestDownloadCourseEndToEnd(t *testing.T) {
 		t.Errorf("stats: downloaded %d, failed %d, skipped %d; want 7, 0, 0", s.Downloaded.Load(), s.Failed.Load(), s.Skipped.Load())
 	}
 
-	// A second run skips everything and makes no video media or quiz calls.
+	// The videos came from JW Player, so INE's captcha-gated media API was
+	// never called.
+	if n := f.hitCount("GET /api/v1/videos/vid-1/media"); n != 0 {
+		t.Errorf("INE media API called %d times, want 0", n)
+	}
+
+	// A second run skips everything and makes no video or quiz calls.
 	d2 := NewDownloader(c, out)
 	if err := d2.DownloadCourse(context.Background(), courses[0]); err != nil {
 		t.Fatal(err)
 	}
 	for key, want := range map[string]int{
 		"GET /api/v1/videos/vid-1":             1,
-		"GET /api/v1/videos/vid-1/media":       1,
+		"GET /v2/media/jw-vid-1":               1,
 		"POST /api/v1/quizzes/quiz-1/attempts": 1,
 	} {
 		if n := f.hitCount(key); n != want {
@@ -155,29 +162,29 @@ func TestExistingVideoIsNotRequested(t *testing.T) {
 	if err := d.DownloadCourse(context.Background(), courses[1]); err != nil {
 		t.Fatal(err)
 	}
-	if n := f.hitCount("GET /api/v1/videos/vid-2/media"); n != 0 {
-		t.Errorf("media of an existing video requested %d times", n)
+	if n := f.hitCount("GET /v2/media/jw-vid-2"); n != 0 {
+		t.Errorf("playlist of an existing video requested %d times", n)
 	}
-	if n := f.hitCount("GET /api/v1/videos/vid-3/media"); n != 1 {
-		t.Errorf("media of a new video requested %d times, want 1", n)
+	if n := f.hitCount("GET /v2/media/jw-vid-3"); n != 1 {
+		t.Errorf("playlist of a new video requested %d times, want 1", n)
 	}
 	if got := readFile(t, filepath.Join(out, "Videos Only", "resume_file.txt")); got != "vid-2\nvid-3\n" {
 		t.Errorf("resume_file.txt = %q", got)
 	}
 }
 
-func TestCaptchaWithoutTerminalSkipsVideos(t *testing.T) {
+func TestCaptchaGivesUpAfterWait(t *testing.T) {
 	f := newFakeINE(t)
 	f.mediaAlways = 428
-	c := f.client(Options{})
+	c := f.client(Options{VideoSource: VideoSourceINE, CaptchaWait: 20 * time.Millisecond})
 	mustLogin(t, c)
 	courses := fetchTestCourses(t, c)
 	d := NewDownloader(c, t.TempDir())
 	if err := d.DownloadCourses(context.Background(), courses, 2); err != nil {
 		t.Fatal(err)
 	}
-	if n := f.hitCount("GET /api/v1/videos/vid-1/media") + f.hitCount("GET /api/v1/videos/vid-2/media") + f.hitCount("GET /api/v1/videos/vid-3/media"); n > 2 {
-		t.Errorf("video media requested %d times after the captcha, want at most 2 (one per worker)", n)
+	if n := f.hitCount("GET /api/v1/videos/vid-1/media") + f.hitCount("GET /api/v1/videos/vid-2/media") + f.hitCount("GET /api/v1/videos/vid-3/media"); n < 2 {
+		t.Errorf("video media requested %d times; want retries while waiting", n)
 	}
 	if d.Stats.Blocked.Load() != 3 {
 		t.Errorf("blocked videos = %d, want 3", d.Stats.Blocked.Load())
@@ -191,19 +198,49 @@ func TestCaptchaWithoutTerminalSkipsVideos(t *testing.T) {
 	}
 }
 
-func TestCaptchaPromptThenRetry(t *testing.T) {
+func TestCaptchaRetriesUntilSolved(t *testing.T) {
 	f := newFakeINE(t)
-	f.mediaQueue = []int{428}
-	p := &fakePrompter{}
-	c := f.client(Options{Prompter: p})
+	f.mediaQueue = []int{428, 428}
+	c := f.client(Options{VideoSource: VideoSourceINE})
 	mustLogin(t, c)
 	courses := fetchTestCourses(t, c)
 	d := NewDownloader(c, t.TempDir())
 	if err := d.DownloadCourse(context.Background(), courses[1]); err != nil {
 		t.Fatal(err)
 	}
-	if p.calls != 1 {
-		t.Errorf("prompted %d times, want 1", p.calls)
+	if d.Stats.Downloaded.Load() != 3 || d.Stats.Blocked.Load() != 0 {
+		t.Errorf("downloaded %d, blocked %d; want 3, 0", d.Stats.Downloaded.Load(), d.Stats.Blocked.Load())
+	}
+	if n := f.hitCount("GET /api/v1/videos/vid-2/media"); n < 2 {
+		t.Errorf("media requested %d times; want a retry after the captcha", n)
+	}
+}
+
+func TestCaptchaWaitRestartsForEachCaptcha(t *testing.T) {
+	// Two captchas in one run: each gets its own wait budget.
+	f := newFakeINE(t)
+	f.mediaQueue = []int{428, 200, 428, 200}
+	c := f.client(Options{VideoSource: VideoSourceINE, CaptchaWait: 100 * time.Millisecond})
+	mustLogin(t, c)
+	courses := fetchTestCourses(t, c)
+	d := NewDownloader(c, t.TempDir())
+	if err := d.DownloadCourse(context.Background(), courses[1]); err != nil {
+		t.Fatal(err)
+	}
+	if d.Stats.Downloaded.Load() != 3 || d.Stats.Blocked.Load() != 0 {
+		t.Errorf("downloaded %d, blocked %d; want 3, 0", d.Stats.Downloaded.Load(), d.Stats.Blocked.Load())
+	}
+}
+
+func TestRecaptchaTokenIsSent(t *testing.T) {
+	f := newFakeINE(t)
+	f.mediaToken = "tok123" // without this token the media API answers 428
+	c := f.client(Options{VideoSource: VideoSourceINE, RecaptchaToken: "wrong, tok123"})
+	mustLogin(t, c)
+	courses := fetchTestCourses(t, c)
+	d := NewDownloader(c, t.TempDir())
+	if err := d.DownloadCourse(context.Background(), courses[1]); err != nil {
+		t.Fatal(err)
 	}
 	if d.Stats.Downloaded.Load() != 3 || d.Stats.Blocked.Load() != 0 {
 		t.Errorf("downloaded %d, blocked %d; want 3, 0", d.Stats.Downloaded.Load(), d.Stats.Blocked.Load())
@@ -213,7 +250,7 @@ func TestCaptchaPromptThenRetry(t *testing.T) {
 func TestDailyLimitStopsVideos(t *testing.T) {
 	f := newFakeINE(t)
 	f.mediaAlways = 429
-	c := f.client(Options{})
+	c := f.client(Options{VideoSource: VideoSourceINE})
 	mustLogin(t, c)
 	courses := fetchTestCourses(t, c)
 	d := NewDownloader(c, t.TempDir())
@@ -231,7 +268,7 @@ func TestDailyLimitStopsVideos(t *testing.T) {
 func TestNoAccessIsReportedNotRetried(t *testing.T) {
 	f := newFakeINE(t)
 	f.mediaAlways = 403
-	c := f.client(Options{})
+	c := f.client(Options{VideoSource: VideoSourceINE})
 	mustLogin(t, c)
 	courses := fetchTestCourses(t, c)
 	d := NewDownloader(c, t.TempDir())
@@ -322,5 +359,80 @@ func TestSlideAssetsAcrossWindows(t *testing.T) {
 	}
 	if _, ok := hits.Load("slide3.css"); ok {
 		t.Error("an existing file was requested again")
+	}
+}
+
+func TestFallsBackToINEMedia(t *testing.T) {
+	for name, setup := range map[string]func(*fakeINE){
+		"JW Player errors":     func(f *fakeINE) { f.jwpStatus = 404 },
+		"JW Player has no mp4": func(f *fakeINE) { f.jwpNoFiles = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeINE(t)
+			setup(f)
+			c := f.client(Options{})
+			mustLogin(t, c)
+			courses := fetchTestCourses(t, c)
+			d := NewDownloader(c, t.TempDir())
+			if err := d.DownloadCourse(context.Background(), courses[1]); err != nil {
+				t.Fatal(err)
+			}
+			if n := f.hitCount("GET /api/v1/videos/vid-2/media"); n != 1 {
+				t.Errorf("INE media API called %d times, want 1", n)
+			}
+			if d.Stats.Downloaded.Load() != 3 || d.Stats.Failed.Load() != 0 {
+				t.Errorf("downloaded %d, failed %d; want 3, 0", d.Stats.Downloaded.Load(), d.Stats.Failed.Load())
+			}
+		})
+	}
+}
+
+func TestVideoSourceJWPlayerNeverCallsINE(t *testing.T) {
+	f := newFakeINE(t)
+	c := f.client(Options{VideoSource: VideoSourceJWPlayer})
+	mustLogin(t, c)
+	courses := fetchTestCourses(t, c)
+	d := NewDownloader(c, t.TempDir())
+	if err := d.DownloadCourse(context.Background(), courses[1]); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.hitCount("GET /api/v1/videos/vid-2/media") + f.hitCount("GET /api/v1/videos/vid-3/media"); n != 0 {
+		t.Errorf("INE media API called %d times, want 0", n)
+	}
+	if d.Stats.Downloaded.Load() != 3 {
+		t.Errorf("downloaded %d, want 3", d.Stats.Downloaded.Load())
+	}
+}
+
+func TestVideoSourceJWPlayerReportsMissingPlaylists(t *testing.T) {
+	f := newFakeINE(t)
+	f.jwpStatus = 503
+	c := f.client(Options{VideoSource: VideoSourceJWPlayer})
+	mustLogin(t, c)
+	courses := fetchTestCourses(t, c)
+	d := NewDownloader(c, t.TempDir())
+	if err := d.DownloadCourse(context.Background(), courses[1]); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.hitCount("GET /api/v1/videos/vid-2/media"); n != 0 {
+		t.Errorf("INE media API called %d times, want 0", n)
+	}
+	// Course 2 has two videos, which fail, and one exercise, which downloads.
+	if d.Stats.Failed.Load() != 2 || d.Stats.Downloaded.Load() != 1 {
+		t.Errorf("failed %d, downloaded %d; want 2, 1", d.Stats.Failed.Load(), d.Stats.Downloaded.Load())
+	}
+}
+
+func TestParseVideoSource(t *testing.T) {
+	for in, want := range map[string]VideoSource{
+		"": VideoSourceAuto, "auto": VideoSourceAuto, "JWP": VideoSourceJWPlayer,
+		"jwplayer": VideoSourceJWPlayer, "ine": VideoSourceINE, " Ine ": VideoSourceINE,
+	} {
+		if got, err := ParseVideoSource(in); err != nil || got != want {
+			t.Errorf("ParseVideoSource(%q) = %v, %v; want %v", in, got, err, want)
+		}
+	}
+	if _, err := ParseVideoSource("youtube"); err == nil {
+		t.Error("ParseVideoSource(\"youtube\") succeeded")
 	}
 }
