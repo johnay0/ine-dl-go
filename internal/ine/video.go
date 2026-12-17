@@ -141,7 +141,7 @@ func bestSource(sources []videoSource) (videoSource, bool) {
 	var best videoSource
 	found := false
 	for _, s := range sources {
-		if s.File == "" || isStreamingSource(s) {
+		if s.File == "" || isStreamingSource(s) || isAudioOnly(s) {
 			continue
 		}
 		if !found || s.Filesize > best.Filesize ||
@@ -157,6 +157,12 @@ func isStreamingSource(s videoSource) bool {
 	p := strings.ToLower(stripQuery(s.File))
 	return strings.Contains(t, "mpegurl") || strings.Contains(t, "dash") ||
 		strings.HasSuffix(p, ".m3u8") || strings.HasSuffix(p, ".mpd")
+}
+
+// isAudioOnly reports the AAC audio rendition JW Player lists among the sources.
+func isAudioOnly(s videoSource) bool {
+	return strings.HasPrefix(strings.ToLower(s.Type), "audio/") ||
+		strings.HasSuffix(strings.ToLower(stripQuery(s.File)), ".m4a")
 }
 
 // englishSubtitles finds the English subtitle track, as the Python version did.

@@ -237,6 +237,7 @@ func (f *fakeINE) videoMedia(w http.ResponseWriter, r *http.Request) {
 			map[string]any{"file": u + "playlist.m3u8", "type": "application/vnd.apple.mpegurl"},
 			map[string]any{"file": u + "video-720.mp4", "type": "video/mp4", "width": 1280, "height": 720, "filesize": 10},
 			map[string]any{"file": u + "video-1080.mp4", "type": "video/mp4", "width": 1920, "height": 1080, "filesize": 60000},
+			map[string]any{"file": u + "audio.m4a", "type": "audio/mp4", "filesize": 90000, "label": "AAC Audio"},
 		},
 		"tracks": []any{
 			map[string]any{"file": u + "thumbs.vtt", "kind": "thumbnails"},

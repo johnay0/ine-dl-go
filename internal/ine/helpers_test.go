@@ -69,8 +69,12 @@ func TestBestSource(t *testing.T) {
 	if s, _ := bestSource(noSizes); s.File != "high.mp4" {
 		t.Errorf("bestSource without sizes = %q, want high.mp4", s.File)
 	}
-	if _, ok := bestSource([]videoSource{{File: "x.m3u8?sig=1"}, {Type: "video/mp4"}}); ok {
-		t.Error("bestSource found a source among streaming/empty ones")
+	if _, ok := bestSource([]videoSource{{File: "x.m3u8?sig=1"}, {Type: "video/mp4"}, {File: "a.m4a", Type: "audio/mp4", Filesize: 1 << 40}}); ok {
+		t.Error("bestSource found a source among streaming/empty/audio ones")
+	}
+	withAudio := []videoSource{{File: "v.mp4", Type: "video/mp4", Filesize: 10}, {File: "a.m4a", Type: "audio/mp4", Filesize: 99}}
+	if s, _ := bestSource(withAudio); s.File != "v.mp4" {
+		t.Errorf("bestSource picked the audio-only rendition %q", s.File)
 	}
 }
 
