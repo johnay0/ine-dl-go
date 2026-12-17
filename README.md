@@ -96,7 +96,7 @@ Every item is checked against your subscription when it is downloaded. Courses y
 ├── 01 - <Section>/
 │   └── 01 - <Chapter>/
 │       ├── 01 - <Video>.mp4                       # best quality available
-│       ├── 01 - <Video>.srt                       # English subtitles, when present (.vtt if INE serves WebVTT)
+│       ├── 01 - <Video>.vtt                       # English subtitles (WebVTT), when present
 │       ├── 02 - <Video>_quiz_notsolved.txt        # quiz questions
 │       ├── 02 - <Video>_quiz_solved.txt           # ... with the correct answers marked
 │       ├── 03 - <slug>_exercise_<language>.html   # exercise description
@@ -113,9 +113,10 @@ Every item is checked against your subscription when it is downloaded. Courses y
 INE gates video downloads in two ways ([upstream issue #28](https://github.com/Anon-Exploiter/ine-dl/issues/28)):
 
 * **HTTP 428 "Require User Interaction"**: INE wants a captcha solved. Open any course video on
-  [my.ine.com](https://my.ine.com) in your browser, logged in with the same account, and solve the captcha. When running
-  in a terminal, ine-dl waits and asks you to press Enter once you've done that. Otherwise it skips the remaining videos,
-  finishes everything else, and tells you to run the same command again.
+  [my.ine.com](https://my.ine.com) in a browser, logged in with the same account, and solve the captcha. The captcha is
+  tied to the account, so any device works: on a headless server, use your phone or laptop. When running in a terminal,
+  ine-dl waits and asks you to press Enter once you've done that. Otherwise it skips the remaining videos, finishes
+  everything else, and tells you to run the same command again.
 * **HTTP 429**: the account reached INE's daily video limit. Remaining videos are skipped; run the same command another
   day to continue.
 
@@ -143,6 +144,8 @@ a command never re-spends your daily video limit on finished videos.
 * File names are made safe: `/` becomes `_` everywhere, and so do the characters Windows forbids when running on
   Windows. Very long names are shortened.
 * Quiz files are named after the quiz when INE gives no video file name, instead of crashing.
+* Subtitles keep their real format: INE serves WebVTT, saved as `.vtt` (the Python version named them `.srt`).
+* JW Player's audio-only rendition is never mistaken for the video.
 * TLS certificates are verified.
 * `-c` accepts several comma-separated course UUIDs, and an unknown UUID is reported instead of silently ignored.
 * The exit code is non-zero when items failed (1) or the run was interrupted (130).

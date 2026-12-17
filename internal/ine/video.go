@@ -13,7 +13,8 @@ import (
 )
 
 // captchaHelp tells the user how to clear INE's captcha.
-const captchaHelp = "Open any course video on https://my.ine.com in your browser (logged in with the same account) and solve the captcha"
+// The captcha is tied to the account, so any browser on any device will do.
+const captchaHelp = "Open any course video on https://my.ine.com in a browser on any device (logged in with the same account) and solve the captcha"
 
 type videoMedia struct {
 	Playlist []struct {
